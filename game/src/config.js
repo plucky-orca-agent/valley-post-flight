@@ -43,7 +43,18 @@ export const DAMAGE = { hitsToCrash: 3 };
 /** Fuel burn, units per second: a base draw plus throttle. */
 export const FUEL = { base: 0.18, throttle: 0.7 };
 
-export const RING = { radius: 16, points: 100 };
+export const RING = {
+  radius: 16,
+  points: 100,
+  /** Combo scoring: each ring in an unbroken streak past the first adds this much… */
+  streakStep: 20,
+  /** …up to this much extra per ring. A terrain strike resets the streak. */
+  streakCap: 100,
+  /** A missed ring reappears this many metres further on, unless that passes the last
+   * placement line, in which case the ring is lost (and forgiven by the clear rule). */
+  recycleAhead: 800,
+  recycleLimit: 2900,
+};
 
 export const LANDING = {
   maxTouchSpeed: 55,
@@ -52,6 +63,13 @@ export const LANDING = {
   bonus: 250,
   /** Time bonus: this many points per second under the sortie's par time. */
   timeBonusPerSecond: 5,
+  /** Touchdown style grades by sink rate at contact, best first: the first grade whose
+   * maxSink covers the touchdown pays its bonus on a landing that counts. */
+  grades: [
+    { maxSink: 2.5, label: 'Silky', bonus: 150 },
+    { maxSink: 5, label: 'Smooth', bonus: 75 },
+    { maxSink: Infinity, label: 'Firm', bonus: 0 },
+  ],
 };
 
 /** The three sorties the title screen offers. */
@@ -59,7 +77,7 @@ export const SORTIES = [
   {
     id: 1,
     name: 'Ring Run',
-    goal: 'Fly 8 rings, then land on the far strip before the fuel runs out.',
+    goal: 'Fly 8 rings, then land on the far strip before the fuel runs out. A missed ring reappears ahead; a lost ring is forgiven.',
     rings: 8,
     fuel: 100,
     parTime: 95,
@@ -79,7 +97,7 @@ export const SORTIES = [
   {
     id: 3,
     name: 'Storm Pass',
-    goal: 'Six rings through gusting wind on a tight tank. Mind the gusts.',
+    goal: 'Six rings through gusting wind on a tight tank. Mind the gusts — a lost ring is forgiven.',
     rings: 6,
     fuel: 72,
     parTime: 90,
@@ -109,6 +127,7 @@ export const PALETTE = {
   ring: '#ffcf3d',
   ringGlow: 'rgba(255, 207, 61, 0.4)',
   ringDone: '#7fd08a',
+  ringLost: '#8a97a5',
   planeRed: '#c0392b',
   planeCream: '#f7ead0',
   planeDark: '#2c2c34',

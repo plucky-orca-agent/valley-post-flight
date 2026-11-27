@@ -87,12 +87,17 @@ export function createWorld(random, sortieId) {
     // The last ring sits 600 m short of Far Field, so there is room to descend and land.
     const x = 620 + index * ((2700 - 620) / Math.max(1, sortie.rings - 1));
     const alt = Math.min(135, Math.max(75, terrainHeightAt(x) + 40 + index * 5));
+    const lat = range(random, -26, 26);
     rings.push({
       x,
       alt,
-      lat: range(random, -26, 26),
+      lat,
       radius: RING.radius,
+      index,
+      home: { x, alt, lat },
       done: false,
+      lost: false,
+      pendingMiss: false,
     });
   }
 
@@ -114,11 +119,21 @@ export function createWorld(random, sortieId) {
   };
   const state = {
     plane, sortie, rings, strips, clouds, trees,
-    score: 0, ringsDone: 0, stripsDone: 0, elapsed: 0,
+    score: 0, ringsDone: 0, ringsLost: 0, streak: 0, stripsDone: 0, elapsed: 0,
     status: STATUS_FLYING, message: '', windGust: 0, gustTimer: 0,
+    lastTouchVspeed: 0,
     landedStrips: [],
     terrainHeightAt, stripAt, routeEnd: ROUTE_END,
   };
+
+  /** The touchdown style grade for a sink rate at contact (see LANDING.grades). */
+  function landingGrade(touchVspeed) {
+    const sink = Math.abs(touchVspeed);
+    for (const grade of LANDING.grades) {
+      if (sink <= grade.maxSink) return grade;
+    }
+    return LANDING.grades[LANDING.grades.length - 1];
+  }
 
   function reset() {
     plane.x = 160;
@@ -134,9 +149,19 @@ export function createWorld(random, sortieId) {
     plane.damage = 0;
     plane.invulnerable = 0;
     plane.onGround = true;
-    for (const ring of rings) ring.done = false;
+    for (const ring of rings) {
+      ring.x = ring.home.x;
+      ring.alt = ring.home.alt;
+      ring.lat = ring.home.lat;
+      ring.done = false;
+      ring.lost = false;
+      ring.pendingMiss = false;
+    }
     state.score = 0;
     state.ringsDone = 0;
+    state.ringsLost = 0;
+    state.streak = 0;
+    state.lastTouchVspeed = 0;
     state.stripsDone = 0;
     state.landedStrips = [];
     state.elapsed = 0;
@@ -155,11 +180,34 @@ export function createWorld(random, sortieId) {
     if (state.status !== STATUS_FLYING) return 0;
     state.elapsed += dt;
     let events = flyStep(state, dt, controls, harmless);
+    // --- Missed rings, flagged by physics: one crossed outside its circle reappears
+    // further on, placed like a fresh ring from the seeded random; one with no room
+    // left ahead is lost instead, and the clear rule below forgives it. A later event
+    // in the same step (a strike, a landing) overwrites this message with its own. ---
+    for (const ring of rings) {
+      if (!ring.pendingMiss) continue;
+      ring.pendingMiss = false;
+      if (ring.x + RING.recycleAhead > RING.recycleLimit) {
+        ring.lost = true;
+        state.ringsLost += 1;
+        state.message = 'Ring lost';
+      } else {
+        ring.x = Math.min(ring.x + RING.recycleAhead, RING.recycleLimit);
+        ring.alt = Math.min(135, Math.max(75, terrainHeightAt(ring.x) + 40 + ring.index * 5));
+        ring.lat = range(random, -26, 26);
+        state.message = 'Ring missed — it reappears ahead';
+      }
+    }
     if (events & EVENT_RING) {
-      state.score += RING.points;
+      // Combo: the streak grows per ring and pays a growing bonus until it is capped;
+      // a terrain strike (below) resets it to zero.
+      state.streak += 1;
+      const streakBonus = Math.min(RING.streakCap, RING.streakStep * (state.streak - 1));
+      state.score += RING.points + streakBonus;
       state.ringsDone += 1;
     }
     if (events & EVENT_HIT) {
+      state.streak = 0;
       state.plane.damage += 1;
       if (state.plane.damage >= DAMAGE.hitsToCrash) {
         state.status = STATUS_CRASHED;
@@ -182,15 +230,17 @@ export function createWorld(random, sortieId) {
       if (!isHome && landedStrip !== null && !alreadyCounted) {
         state.landedStrips.push(landedStrip.name);
         state.stripsDone += 1;
+        const grade = landingGrade(state.lastTouchVspeed);
+        const stylePart = grade.bonus > 0 ? `, +${grade.bonus} style` : '';
         const timeBonus = Math.max(0, Math.round((sortie.parTime - state.elapsed) * LANDING.timeBonusPerSecond));
-        state.score += LANDING.bonus + timeBonus;
-        if (state.ringsDone >= sortie.rings && state.stripsDone >= sortie.strips) {
+        state.score += LANDING.bonus + grade.bonus + timeBonus;
+        if (state.ringsDone >= sortie.rings - state.ringsLost && state.stripsDone >= sortie.strips) {
           state.status = STATUS_CLEAR;
-          state.message = `Sortie clear! ${landedStrip.name} landing, +${LANDING.bonus} landing, +${timeBonus} time bonus.`;
+          state.message = `Sortie clear! ${grade.label} touchdown at ${landedStrip.name}, +${LANDING.bonus} landing${stylePart}, +${timeBonus} time bonus.`;
           events |= EVENT_OVER;
         } else {
           const left = sortie.strips - state.stripsDone;
-          state.message = `Landed at ${landedStrip.name} — ${left} landing${left === 1 ? '' : 's'} to go.`;
+          state.message = `${grade.label} landing at ${landedStrip.name}${grade.bonus > 0 ? ` (+${grade.bonus} style)` : ''} — ${left} landing${left === 1 ? '' : 's'} to go.`;
         }
       } else if (isHome) {
         state.message = 'Back at Home Field — throttle up to take off again.';
@@ -199,7 +249,7 @@ export function createWorld(random, sortieId) {
       }
       // A landing after the rings are done also clears the sortie, even on a strip
       // already counted: the sortie ends the moment the plane is parked with the work done.
-      if (state.status === STATUS_FLYING && state.ringsDone >= sortie.rings
+      if (state.status === STATUS_FLYING && state.ringsDone >= sortie.rings - state.ringsLost
         && state.stripsDone >= sortie.strips && state.plane.onGround) {
         state.status = STATUS_CLEAR;
         state.message = `Sortie clear! ${landedStrip ? landedStrip.name : 'Runway'} landing — all mail delivered.`;

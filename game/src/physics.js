@@ -84,10 +84,12 @@ export function flyStep(state, dt, controls, harmless) {
     }
   }
 
-  // --- Rings: crossing a ring's line inside its circle collects it. ---
+  // --- Rings: crossing a ring's line inside its circle collects it. Crossing outside
+  // the circle only flags the miss here; world.step recycles or retires the ring, since
+  // repositioning it needs the seeded random and the terrain, which are world's. ---
   if (!harmless && !plane.onGround) {
     for (const ring of state.rings) {
-      if (ring.done) continue;
+      if (ring.done || ring.lost) continue;
       const crossed = plane.x - plane.speed * dt < ring.x && plane.x >= ring.x;
       if (!crossed) continue;
       const dAlt = plane.alt - ring.alt;
@@ -95,6 +97,8 @@ export function flyStep(state, dt, controls, harmless) {
       if (dAlt * dAlt + dLat * dLat <= ring.radius * ring.radius) {
         ring.done = true;
         events |= EVENT_RING;
+      } else {
+        ring.pendingMiss = true;
       }
     }
   }
@@ -107,6 +111,8 @@ export function flyStep(state, dt, controls, harmless) {
     if (strip !== null && gentle) {
       plane.onGround = true;
       plane.alt = ground;
+      // Keep the sink rate at contact before it is zeroed: world.step grades the landing by it.
+      state.lastTouchVspeed = plane.vspeed;
       plane.vspeed = 0;
       plane.speed = Math.min(plane.speed, 30);
       events |= EVENT_LANDED;

@@ -24,6 +24,14 @@ export function formatTime(seconds) {
   return `${pad2(Math.floor(total / 60))}:${pad2(total % 60)}`;
 }
 
+/** The next ring still to fly: the first one neither collected nor lost. */
+function nextRing(state) {
+  for (const ring of state.rings) {
+    if (!ring.done && !ring.lost) return ring;
+  }
+  return null;
+}
+
 export function createRenderer(canvas) {
   const context = canvas.getContext('2d');
   const view = { scale: 1, x: 0, y: 0 };
@@ -240,12 +248,13 @@ export function createRenderer(canvas) {
       const sx = PLANE_SCREEN_X + dx * SCALE.x + (ring.lat - plane.lat) * 2.0;
       const sy = groundScreenY(ring.alt);
       const radius = ring.radius * SCALE.alt * (0.55 + 0.45 * proximity);
-      context.strokeStyle = ring.done ? PALETTE.ringDone : PALETTE.ring;
-      context.lineWidth = ring.done ? 5 : 7;
+      const ringColor = ring.lost ? PALETTE.ringLost : ring.done ? PALETTE.ringDone : PALETTE.ring;
+      context.strokeStyle = ringColor;
+      context.lineWidth = ring.done || ring.lost ? 5 : 7;
       context.beginPath();
       context.arc(sx, sy, radius, 0, Math.PI * 2);
       context.stroke();
-      if (!ring.done) {
+      if (!ring.done && !ring.lost) {
         context.strokeStyle = PALETTE.ringGlow;
         context.lineWidth = 14;
         context.beginPath();
@@ -257,7 +266,7 @@ export function createRenderer(canvas) {
         context.fill();
       }
       if (dx > 0 && dx < 950) {
-        text('RING', sx, sy - radius - 10, 13, ring.done ? PALETTE.ringDone : PALETTE.ring, 'center', true);
+        text(ring.lost ? 'LOST' : 'RING', sx, sy - radius - 10, 13, ringColor, 'center', true);
       }
     }
   }
@@ -376,6 +385,116 @@ export function createRenderer(canvas) {
     }
   }
 
+  /** The next-ring guidance line in the side panel: the distance ahead, a climb/descend
+   * cue from the height difference (a flat dash when level, inside the deadband), and a
+   * lateral bar whose dot sits where the ring lies across the valley relative to the plane. */
+  function drawNextRing(state, ring) {
+    const plane = state.plane;
+    const y = 148;
+    const distance = Math.max(0, Math.round(ring.x - plane.x));
+    text(`NEXT ${distance} m`, 24, y, 17, PALETTE.text, 'left', true);
+    const cueX = 140;
+    const cueY = y - 5;
+    context.fillStyle = PALETTE.ring;
+    context.beginPath();
+    if (ring.alt - plane.alt > 3) {
+      context.moveTo(cueX, cueY - 6);
+      context.lineTo(cueX - 6, cueY + 5);
+      context.lineTo(cueX + 6, cueY + 5);
+    } else if (ring.alt - plane.alt < -3) {
+      context.moveTo(cueX, cueY + 6);
+      context.lineTo(cueX - 6, cueY - 5);
+      context.lineTo(cueX + 6, cueY - 5);
+    } else {
+      context.rect(cueX - 6, cueY - 2, 12, 4);
+    }
+    context.closePath();
+    context.fill();
+    const barX0 = 164;
+    const barX1 = 256;
+    const barMid = (barX0 + barX1) / 2;
+    context.strokeStyle = PALETTE.muted;
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(barX0, cueY);
+    context.lineTo(barX1, cueY);
+    context.moveTo(barMid, cueY - 4);
+    context.lineTo(barMid, cueY + 4);
+    context.stroke();
+    const offset = Math.max(-1, Math.min(1, (ring.lat - plane.lat) / 42));
+    context.fillStyle = PALETTE.ring;
+    context.beginPath();
+    context.arc(barMid + offset * (barX1 - barMid), cueY, 4.5, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  /** Gust readout for the windy sorties: an arrow for the gust's push (up lifts, down
+   * presses, a dash when calm) and strength bars filled against the sortie's wind. */
+  function drawGust(state) {
+    const gust = state.windGust;
+    text('GUST', 574, 26, 13, PALETTE.muted, 'left', true);
+    const arrowX = 580;
+    const arrowY = 40;
+    context.fillStyle = PALETTE.warn;
+    context.beginPath();
+    if (gust > 0.05) {
+      context.moveTo(arrowX, arrowY - 7);
+      context.lineTo(arrowX - 6, arrowY + 6);
+      context.lineTo(arrowX + 6, arrowY + 6);
+    } else if (gust < -0.05) {
+      context.moveTo(arrowX, arrowY + 7);
+      context.lineTo(arrowX - 6, arrowY - 6);
+      context.lineTo(arrowX + 6, arrowY - 6);
+    } else {
+      context.rect(arrowX - 6, arrowY - 2, 12, 4);
+    }
+    context.closePath();
+    context.fill();
+    const fraction = Math.min(1, Math.abs(gust) / Math.max(0.05, state.sortie.wind));
+    const filled = Math.round(fraction * 4);
+    for (let bar = 0; bar < 4; bar += 1) {
+      context.fillStyle = bar < filled ? PALETTE.warn : '#22344a';
+      const height = 5 + bar * 3;
+      context.fillRect(594 + bar * 10, 46 - height, 7, height);
+    }
+  }
+
+  /** Route progress along the bottom: a thin track for the whole 0..routeEnd run, a
+   * block per strip with its initial, a tick per ring (gold pending, green done, grey
+   * lost) and a white marker for the plane. */
+  function drawRouteBar(state) {
+    const x0 = 24;
+    const x1 = FIELD.width - 24;
+    const y = 711;
+    const toX = (wx) => x0 + (Math.max(0, Math.min(state.routeEnd, wx)) / state.routeEnd) * (x1 - x0);
+    context.fillStyle = '#22344a';
+    context.fillRect(x0, y - 2, x1 - x0, 4);
+    for (const strip of state.strips) {
+      const sx0 = toX(strip.x0);
+      const sx1 = toX(strip.x1);
+      context.fillStyle = PALETTE.strip;
+      context.fillRect(sx0, y - 4, Math.max(3, sx1 - sx0), 8);
+      context.fillStyle = PALETTE.stripLine;
+      context.fillRect(sx0, y - 1, Math.max(3, sx1 - sx0), 2);
+      text(strip.name[0], (sx0 + sx1) / 2, y - 8, 10, PALETTE.muted, 'center', true);
+    }
+    for (const ring of state.rings) {
+      context.fillStyle = ring.lost ? PALETTE.ringLost : ring.done ? PALETTE.ringDone : PALETTE.ring;
+      context.fillRect(toX(ring.x) - 1, y - 5, 2, 10);
+    }
+    const px = toX(state.plane.x);
+    context.fillStyle = PALETTE.text;
+    context.beginPath();
+    context.moveTo(px - 5, y - 11);
+    context.lineTo(px + 5, y - 11);
+    context.lineTo(px, y - 4);
+    context.closePath();
+    context.fill();
+    context.beginPath();
+    context.arc(px, y, 2.5, 0, Math.PI * 2);
+    context.fill();
+  }
+
   function drawHud(state) {
     const plane = state.plane;
     const sortie = state.sortie;
@@ -401,6 +520,8 @@ export function createRenderer(canvas) {
     context.lineTo(compassX + 6, 6);
     context.closePath();
     context.fill();
+    // Gust readout on any sortie with wind, between the heading and the compass.
+    if (sortie.wind > 0) drawGust(state);
     // Fuel gauge.
     const fuelX = 900;
     text('FUEL', fuelX, 26, 15, PALETTE.muted, 'left', true);
@@ -413,11 +534,17 @@ export function createRenderer(canvas) {
     // Score, time, rings, damage.
     text(`SCORE ${state.score}`, 1060, 26, 18, PALETTE.text, 'left', true);
     text(`TIME ${formatTime(state.elapsed)}`, 1060, 48, 18, PALETTE.text, 'left', true);
-    // Dark backing so the side readouts stay readable over bright cloud and sun.
+    // Dark backing so the side readouts stay readable over bright cloud and sun. The
+    // panel grows a third line when a next ring exists, for the guidance readout.
+    const next = nextRing(state);
     context.fillStyle = 'rgba(12, 24, 42, 0.55)';
-    context.fillRect(8, 74, 240, 58);
-    if (sortie.rings > 0) text(`RINGS ${state.ringsDone}/${sortie.rings}`, 24, 96, 20, PALETTE.ring, 'left', true);
+    context.fillRect(8, 74, 262, next ? 86 : 58);
+    if (sortie.rings > 0) {
+      text(`RINGS ${state.ringsDone}/${sortie.rings}`, 24, 96, 20, PALETTE.ring, 'left', true);
+      if (state.streak >= 2) text(`STREAK ×${state.streak}`, 152, 96, 17, PALETTE.warn, 'left', true);
+    }
     text(`LANDINGS ${state.stripsDone}/${sortie.strips}`, 24, 122, 20, PALETTE.text, 'left', true);
+    if (next) drawNextRing(state, next);
     context.fillStyle = 'rgba(12, 24, 42, 0.55)';
     context.fillRect(1110, 78, 162, 34);
     for (let hit = 0; hit < 3; hit += 1) {
@@ -441,6 +568,8 @@ export function createRenderer(canvas) {
     // Objective and message lines, bottom left.
     text(state.sortie.goal, 24, 692, 17, PALETTE.muted, 'left');
     if (state.message) text(state.message, 24, 664, 19, PALETTE.ring, 'left', true);
+    // Route progress, a thin track under everything else at the very bottom.
+    drawRouteBar(state);
   }
 
   function drawPanel(title, lines, prompt, accent) {
