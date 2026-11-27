@@ -50,17 +50,33 @@ export const RING = {
   streakStep: 20,
   /** …up to this much extra per ring. A terrain strike resets the streak. */
   streakCap: 100,
+  /** The streak also expires this long after the last ring collected. */
+  streakDecaySeconds: 25,
+  /** A crossing outside the circle but within this multiple of its radius is a near
+   * miss: it pays the bonus below once per placement, and the ring still recycles. */
+  nearMissFactor: 1.6,
+  nearMissPoints: 25,
   /** A missed ring reappears this many metres further on, unless that passes the last
    * placement line, in which case the ring is lost (and forgiven by the clear rule). */
   recycleAhead: 800,
   recycleLimit: 2900,
 };
 
+/** Terrain skimming: the risk/reward loop for low flying. Airborne, faster than
+ * minSpeed and closer than clearance metres to the ground, the sortie scores
+ * pointsPerSecond multiplied by the skim tier (x1 under 2 s of unbroken skim, x2
+ * from 2 s, x3 from 5 s). Leaving the band or touching ground resets the timer. */
+export const SKIM = { clearance: 14, minSpeed: 30, pointsPerSecond: 3 };
+
 export const LANDING = {
   maxTouchSpeed: 55,
   maxSink: 8,
   maxBank: 0.28,
   bonus: 250,
+  /** The perfect zone: the middle fraction of each strip. A counted touchdown with
+   * the plane inside it pays this much extra on top of the landing and style bonus. */
+  zoneFraction: 0.4,
+  zoneBonus: 100,
   /** Time bonus: this many points per second under the sortie's par time. */
   timeBonusPerSecond: 5,
   /** Touchdown style grades by sink rate at contact, best first: the first grade whose
@@ -72,7 +88,7 @@ export const LANDING = {
   ],
 };
 
-/** The three sorties the title screen offers. */
+/** The four sorties the title screen offers. */
 export const SORTIES = [
   {
     id: 1,
@@ -103,6 +119,24 @@ export const SORTIES = [
     parTime: 90,
     wind: 1,
     strips: 1,
+  },
+  {
+    id: 4,
+    name: 'Endless Valley',
+    goal: 'Endless: rings keep coming. Each ring +4 fuel. Land to refuel +25. How many can you thread?',
+    endless: true,
+    rings: 0,
+    fuel: 90,
+    parTime: 0,
+    wind: 0.35,
+    strips: 0,
+    /** Endless tuning: fuel paid per ring collected, fuel per strip landing, the gap
+     * between rings, how many rings stay spawned ahead, and the furthest ring line. */
+    ringFuel: 4,
+    refuel: 25,
+    ringGap: 520,
+    ringAhead: 4,
+    ringLimit: 20000,
   },
 ];
 
@@ -144,3 +178,6 @@ export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
 
 /** Where the best score is kept between visits (this browser only). */
 export const BEST_KEY = 'valley-post.best';
+
+/** Where the best Endless Valley ring count is kept (this browser only). */
+export const ENDLESS_BEST_KEY = 'valley-post.bestEndless';

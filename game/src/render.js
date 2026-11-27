@@ -4,7 +4,7 @@
 // strips, glowing target rings and a red-and-cream bush plane in chase view, with a lit
 // instrument HUD (altitude, speed, heading, fuel, score, timer, rings, damage).
 
-import { FIELD, FONT, PALETTE, PLANE_SCREEN_X, SCALE, SORTIES } from './config.js';
+import { FIELD, FONT, LANDING, PALETTE, PLANE_SCREEN_X, RING, SCALE, SORTIES } from './config.js';
 import { STATUS_CLEAR, STATUS_CRASHED, STATUS_FUEL, STATUS_LANDED } from './world.js';
 
 export const SCREEN_TITLE = 'title';
@@ -36,6 +36,114 @@ export function createRenderer(canvas) {
   const context = canvas.getContext('2d');
   const view = { scale: 1, x: 0, y: 0 };
   const fonts = new Map();
+
+  // --- Juice, all render-local: particles and floating score texts spawned from the
+  // world's transient fx list, plus the trauma that drives the screen shake. None of
+  // this touches the simulation; it may use Math.random freely. ---
+  const particles = [];
+  const floaters = [];
+  let trauma = 0;
+  let lastTime = null;
+
+  /** A small radial burst of dots at a screen point (a ring collect, strike debris). */
+  function burst(sx, sy, color, count, topSpeed) {
+    for (let index = 0; index < count; index += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 20 + Math.random() * topSpeed;
+      particles.push({
+        x: sx, y: sy,
+        vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 20,
+        age: 0, life: 0.45 + Math.random() * 0.3,
+        size: 2 + Math.random() * 2, grow: 0, grav: 90, color, line: false, alpha: 0.95,
+      });
+    }
+  }
+
+  /** A soft white puff that swells and drifts outward (a touchdown). */
+  function puff(sx, sy) {
+    for (let index = 0; index < 10; index += 1) {
+      const side = index % 2 === 0 ? -1 : 1;
+      particles.push({
+        x: sx + (Math.random() - 0.5) * 30, y: sy + 6 + Math.random() * 4,
+        vx: side * (14 + Math.random() * 26), vy: -4 - Math.random() * 8,
+        age: 0, life: 0.55 + Math.random() * 0.25,
+        size: 5 + Math.random() * 4, grow: 16, grav: -12, color: '#ffffff', line: false, alpha: 0.5,
+      });
+    }
+  }
+
+  /** Turn one world fx entry into particles, a floater and (for hard knocks) trauma. */
+  function spawnFx(state, fx) {
+    const sx = PLANE_SCREEN_X + (fx.x - state.plane.x) * SCALE.x + (fx.lat - state.plane.lat) * 2.0;
+    const sy = groundScreenY(fx.alt);
+    if (fx.kind === 'ring') {
+      burst(sx, sy, PALETTE.ring, 18, 90);
+      floaters.push({ x: sx, y: sy - 34, value: `+${fx.points}`, age: 0, life: 0.9, color: PALETTE.ring, size: 22 });
+    } else if (fx.kind === 'nearmiss') {
+      floaters.push({ x: sx, y: sy - 28, value: `+${fx.points}`, age: 0, life: 0.9, color: PALETTE.muted, size: 16 });
+    } else if (fx.kind === 'hit') {
+      trauma = Math.min(1, trauma + 0.35);
+      burst(sx, sy, '#9aa5b1', 8, 60);
+    } else if (fx.kind === 'landed') {
+      puff(sx, sy);
+      if (fx.grade === 'Firm') trauma = Math.min(1, trauma + 0.15);
+    }
+  }
+
+  /** Advance and paint the particles and floaters. Streaks are the speed lines' faster
+   * cousins: thin horizontal dashes that stream past while the plane is truly fast. */
+  function drawFx(state, dt) {
+    const plane = state.plane;
+    if (plane.speed > 50 && !plane.onGround) {
+      for (let index = 0; index < 2; index += 1) {
+        particles.push({
+          x: FIELD.width + 30, y: 50 + Math.random() * 560,
+          vx: -(320 + plane.speed * 4), vy: 0,
+          age: 0, life: 0.5, size: 2, grow: 0, grav: 0,
+          color: '#ffffff', line: true, alpha: 0.16,
+        });
+      }
+    }
+    for (let index = particles.length - 1; index >= 0; index -= 1) {
+      const p = particles[index];
+      p.age += dt;
+      if (p.age >= p.life) {
+        particles.splice(index, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += p.grav * dt;
+      const fade = 1 - p.age / p.life;
+      context.globalAlpha = p.alpha * fade;
+      context.fillStyle = p.color;
+      context.strokeStyle = p.color;
+      if (p.line) {
+        context.lineWidth = 2;
+        context.beginPath();
+        context.moveTo(p.x, p.y);
+        context.lineTo(p.x + 34 + plane.speed * 0.5, p.y);
+        context.stroke();
+      } else {
+        context.beginPath();
+        context.arc(p.x, p.y, p.size + p.grow * p.age, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+    context.globalAlpha = 1;
+    if (particles.length > 320) particles.splice(0, particles.length - 320);
+    for (let index = floaters.length - 1; index >= 0; index -= 1) {
+      const f = floaters[index];
+      f.age += dt;
+      if (f.age >= f.life) {
+        floaters.splice(index, 1);
+        continue;
+      }
+      context.globalAlpha = 1 - f.age / f.life;
+      text(f.value, f.x, f.y - (f.age / f.life) * 42, f.size, f.color, 'center', true);
+    }
+    context.globalAlpha = 1;
+  }
 
   function resize() {
     const ratio = window.devicePixelRatio || 1;
@@ -235,6 +343,20 @@ export function createRenderer(canvas) {
       context.lineTo(x0 + 6, y - 26);
       context.closePath();
       context.fill();
+      // Perfect-zone chevrons: a green triangle at each edge of the strip's middle
+      // stretch, pointing inward at the zone that pays the touchdown bonus.
+      const zoneHalf = ((x1 - x0) * LANDING.zoneFraction) / 2;
+      const zoneCentre = (x0 + x1) / 2;
+      context.fillStyle = PALETTE.good;
+      for (const edge of [zoneCentre - zoneHalf, zoneCentre + zoneHalf]) {
+        const inward = edge < zoneCentre ? 1 : -1;
+        context.beginPath();
+        context.moveTo(edge, y - 13);
+        context.lineTo(edge, y + 1);
+        context.lineTo(edge + inward * 9, y - 6);
+        context.closePath();
+        context.fill();
+      }
       text(strip.name, (x0 + x1) / 2, y - 14, 15, PALETTE.text, 'center', true);
     }
   }
@@ -495,6 +617,18 @@ export function createRenderer(canvas) {
     context.fill();
   }
 
+  /** The streak readout: the multiplier and, under it, a thin bar draining with the
+   * time left before the streak expires. Drawn only while a streak is alive. */
+  function drawStreak(state) {
+    if (state.streak < 2) return;
+    text(`STREAK ×${state.streak}`, 152, 96, 17, PALETTE.warn, 'left', true);
+    const fraction = Math.max(0, Math.min(1, state.streakTimer / RING.streakDecaySeconds));
+    context.fillStyle = '#22344a';
+    context.fillRect(152, 103, 84, 3);
+    context.fillStyle = PALETTE.warn;
+    context.fillRect(152, 103, 84 * fraction, 3);
+  }
+
   function drawHud(state) {
     const plane = state.plane;
     const sortie = state.sortie;
@@ -539,11 +673,18 @@ export function createRenderer(canvas) {
     const next = nextRing(state);
     context.fillStyle = 'rgba(12, 24, 42, 0.55)';
     context.fillRect(8, 74, 262, next ? 86 : 58);
-    if (sortie.rings > 0) {
+    if (sortie.endless) {
+      text(`RINGS ${state.ringsDone}`, 24, 96, 20, PALETTE.ring, 'left', true);
+      drawStreak(state);
+    } else if (sortie.rings > 0) {
       text(`RINGS ${state.ringsDone}/${sortie.rings}`, 24, 96, 20, PALETTE.ring, 'left', true);
-      if (state.streak >= 2) text(`STREAK ×${state.streak}`, 152, 96, 17, PALETTE.warn, 'left', true);
+      drawStreak(state);
     }
-    text(`LANDINGS ${state.stripsDone}/${sortie.strips}`, 24, 122, 20, PALETTE.text, 'left', true);
+    if (sortie.endless) {
+      text(`DIST ${Math.round(plane.x)} m`, 24, 122, 20, PALETTE.text, 'left', true);
+    } else {
+      text(`LANDINGS ${state.stripsDone}/${sortie.strips}`, 24, 122, 20, PALETTE.text, 'left', true);
+    }
     if (next) drawNextRing(state, next);
     context.fillStyle = 'rgba(12, 24, 42, 0.55)';
     context.fillRect(1110, 78, 162, 34);
@@ -561,15 +702,23 @@ export function createRenderer(canvas) {
     context.fillRect(throttleX + 44, 678, 140, 14);
     context.fillStyle = PALETTE.warn;
     context.fillRect(throttleX + 44, 678, 140 * plane.throttle, 14);
+    // Skim readout, centre screen: the tier while the plane is fast and low. The
+    // wind warning drops a line when both want the centre at once.
+    let warnY = 100;
+    if (state.skimTier > 0) {
+      text(`SKIM ×${state.skimTier}`, FIELD.width / 2, 100, 22, PALETTE.ring, 'center', true);
+      warnY = 130;
+    }
     // Wind warning on the storm sortie.
     if (state.sortie.wind > 0.5 && Math.abs(state.windGust) > 0.35) {
-      text(`GUST ${state.windGust > 0 ? '→' : '←'} WIND`, FIELD.width / 2, 100, 22, PALETTE.warn, 'center', true);
+      text(`GUST ${state.windGust > 0 ? '→' : '←'} WIND`, FIELD.width / 2, warnY, 22, PALETTE.warn, 'center', true);
     }
     // Objective and message lines, bottom left.
     text(state.sortie.goal, 24, 692, 17, PALETTE.muted, 'left');
     if (state.message) text(state.message, 24, 664, 19, PALETTE.ring, 'left', true);
-    // Route progress, a thin track under everything else at the very bottom.
-    drawRouteBar(state);
+    // Route progress, a thin track under everything else at the very bottom. Endless
+    // Valley has no route to finish, so the bar stays hidden there.
+    if (!sortie.endless) drawRouteBar(state);
   }
 
   function drawPanel(title, lines, prompt, accent) {
@@ -590,7 +739,17 @@ export function createRenderer(canvas) {
     text(prompt, FIELD.width / 2, y + height - 30, 23, PALETTE.ring, 'center', true);
   }
 
-  function drawTitle(state, best) {
+  /** The first-seconds controls reminder, drawn over the HUD while a sortie is young:
+   * the real bindings, so a first-time pilot learns them by flying, not by reading. */
+  function drawTutorialHint(state) {
+    const label = 'W/S throttle · A/D or ←/→ bank · ↑/↓ climb & dive · P pause';
+    const y = state.sortie.wind > 0.5 ? 128 : 96;
+    context.fillStyle = 'rgba(12, 24, 42, 0.55)';
+    context.fillRect(FIELD.width / 2 - 305, y - 21, 610, 30);
+    text(label, FIELD.width / 2, y, 16, PALETTE.text, 'center', true);
+  }
+
+  function drawTitle(state, best, endlessBest) {
     const lines = [
       'A bush plane, a mountain valley, and the morning mail.',
       'Fly the rings, land the strips, mind the fuel.',
@@ -598,20 +757,39 @@ export function createRenderer(canvas) {
       '1  Ring Run — 8 rings, then land at Far Field',
       '2  Valley Delivery — land at Pine Creek, then Far Field',
       '3  Storm Pass — 6 rings in gusting wind, tight fuel',
+      '4  Endless Valley — rings keep coming; land to refuel',
       '',
       'W/S throttle · A/D bank · Up/Down climb · P pause',
       'Mouse steers too — hold and point where to fly',
       `Best score ${best}`,
     ];
-    drawPanel('VALLEY POST', lines, 'Press 1, 2 or 3 to fly a sortie — or Space for Ring Run');
+    if (endlessBest > 0) lines.push(`Endless best: ${endlessBest} rings`);
+    drawPanel('VALLEY POST', lines, 'Press 1, 2, 3 or 4 to fly — or Space for Ring Run');
   }
 
   /** Paint one frame: the valley, then the HUD or a panel for the screen the game is on. */
-  function draw(state, screen, best, time) {
+  function draw(state, screen, best, time, endlessBest = 0) {
+    const now = time ?? 0;
+    const dt = lastTime === null ? 0 : Math.min(0.05, Math.max(0, now - lastTime));
+    lastTime = now;
+    // This step's world effects become particles and floaters before anything paints.
+    for (const fx of state.fx) spawnFx(state, fx);
+    state.fx.length = 0;
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.fillStyle = PALETTE.backdrop;
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+    // Trauma shake: the offset grows with the square of the trauma, so small knocks
+    // barely register and a strike really lands. Trauma bleeds off over ~0.6 s.
+    trauma = Math.max(0, trauma - dt * 1.6);
+    const shake = trauma * trauma;
+    if (shake > 0.001) {
+      const offsetX = (Math.random() * 2 - 1) * shake * 10;
+      const offsetY = (Math.random() * 2 - 1) * shake * 10;
+      context.translate(FIELD.width / 2 + offsetX, FIELD.height / 2 + offsetY);
+      context.rotate(shake * 0.01);
+      context.translate(-FIELD.width / 2, -FIELD.height / 2);
+    }
     drawSky(state);
     drawClouds(state);
     drawRidges(state);
@@ -619,20 +797,27 @@ export function createRenderer(canvas) {
     drawTrees(state);
     drawStrips(state);
     drawRings(state);
-    drawPlane(state, time ?? 0);
+    drawPlane(state, now);
     drawSpeedLines(state);
+    drawFx(state, dt);
     if (screen === SCREEN_TITLE) {
-      drawTitle(state, best);
+      drawTitle(state, best, endlessBest);
       return;
     }
     drawHud(state);
+    if (screen === SCREEN_PLAY && state.elapsed < 12) drawTutorialHint(state);
     if (screen === SCREEN_PAUSED) {
       drawPanel('Paused', ['The valley will wait for you.'], 'Press P to resume');
     } else if (screen === SCREEN_OVER) {
       const title = state.status === STATUS_FUEL ? 'Out of Fuel' : 'Crashed';
-      drawPanel(title, [state.message, `Score ${state.score}`, `Best ${best}`], 'Press Space or click to fly again', PALETTE.danger);
+      const lines = [state.message, `Score ${state.score}`];
+      if (state.sortie.endless) {
+        lines.push(`Rings threaded ${state.ringsDone}`, `Endless best ${Math.max(endlessBest, state.ringsDone)}`);
+      }
+      lines.push(`Low flying ${Math.round(state.skimTotal)}s`, `Best ${best}`);
+      drawPanel(title, lines, 'Press Space or click to fly again', PALETTE.danger);
     } else if (screen === SCREEN_CLEAR) {
-      drawPanel('Sortie Clear', [state.message, `Score ${state.score}`, `Best ${best}`, 'The valley mail is delivered.'], 'Press Space or click to fly again', PALETTE.good);
+      drawPanel('Sortie Clear', [state.message, `Score ${state.score}`, `Low flying ${Math.round(state.skimTotal)}s`, `Best ${best}`, 'The valley mail is delivered.'], 'Press Space or click to fly again', PALETTE.good);
     }
   }
 

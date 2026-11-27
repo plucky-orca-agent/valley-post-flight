@@ -1,7 +1,7 @@
 // Keyboard and mouse input. Held keys give smoothed flight controls; one-shot presses
 // (start, restart, pause, sortie choice) are queued as bit flags and taken once by the loop,
 // so a press between two frames is never lost and never counted twice.
-// Keys: W/S throttle, A/D bank, Up/Down climb and descend, Space start, P pause, 1/2/3 sortie.
+// Keys: W/S throttle, A/D bank, Up/Down climb and descend, Space start, P pause, 1/2/3/4 sortie.
 // The mouse steers too: hold the pointer to one side and the plane banks that way.
 
 export const ACTION_CONFIRM = 1;
@@ -9,6 +9,7 @@ export const ACTION_PAUSE = 2;
 export const ACTION_SORTIE_1 = 4;
 export const ACTION_SORTIE_2 = 8;
 export const ACTION_SORTIE_3 = 16;
+export const ACTION_SORTIE_4 = 32;
 
 const THROTTLE_UP = new Set(['KeyW']);
 const THROTTLE_DOWN = new Set(['KeyS']);
@@ -18,7 +19,7 @@ const CLIMB = new Set(['ArrowUp']);
 const DESCEND = new Set(['ArrowDown']);
 const CONFIRM = new Set(['Space', 'Enter']);
 const PAUSE = new Set(['KeyP', 'Escape']);
-const SORTIE = new Map([['Digit1', ACTION_SORTIE_1], ['Digit2', ACTION_SORTIE_2], ['Digit3', ACTION_SORTIE_3]]);
+const SORTIE = new Map([['Digit1', ACTION_SORTIE_1], ['Digit2', ACTION_SORTIE_2], ['Digit3', ACTION_SORTIE_3], ['Digit4', ACTION_SORTIE_4]]);
 
 export function createInput(target) {
   const keys = new Set();

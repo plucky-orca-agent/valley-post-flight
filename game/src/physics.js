@@ -84,9 +84,12 @@ export function flyStep(state, dt, controls, harmless) {
     }
   }
 
-  // --- Rings: crossing a ring's line inside its circle collects it. Crossing outside
-  // the circle only flags the miss here; world.step recycles or retires the ring, since
-  // repositioning it needs the seeded random and the terrain, which are world's. ---
+  // --- Rings: crossing a ring's line inside its circle collects it (and remembers the
+  // ring on the state, so world.step can pay the streak and place the collect effect).
+  // Crossing outside the circle only flags the miss here; world.step recycles or retires
+  // the ring, since repositioning it needs the seeded random and the terrain, which are
+  // world's. A crossing within the near-miss band also flags the near miss, once per
+  // placement: world.step pays the bonus before the ring recycles as usual. ---
   if (!harmless && !plane.onGround) {
     for (const ring of state.rings) {
       if (ring.done || ring.lost) continue;
@@ -94,10 +97,17 @@ export function flyStep(state, dt, controls, harmless) {
       if (!crossed) continue;
       const dAlt = plane.alt - ring.alt;
       const dLat = plane.lat - ring.lat;
-      if (dAlt * dAlt + dLat * dLat <= ring.radius * ring.radius) {
+      const distSq = dAlt * dAlt + dLat * dLat;
+      if (distSq <= ring.radius * ring.radius) {
         ring.done = true;
+        state.lastRing = ring;
         events |= EVENT_RING;
       } else {
+        const nearMissReach = ring.radius * RING.nearMissFactor;
+        if (!ring.nearMissed && distSq <= nearMissReach * nearMissReach) {
+          ring.nearMissed = true;
+          ring.pendingNearMiss = true;
+        }
         ring.pendingMiss = true;
       }
     }
